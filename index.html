@@ -274,6 +274,7 @@ let wardsReady = false;
 const PIN_SVG = '<svg class="pin" viewBox="0 0 30 42" width="30" height="42"><path d="M15 0C6.7 0 0 6.6 0 14.8 0 26 15 42 15 42s15-16 15-27.2C30 6.6 23.3 0 15 0z" fill="#BE2326"/><circle cx="15" cy="15" r="6" fill="#FDCF0A"/></svg>';
 let mapApi = null;    // { setMarker(lat,lng), showWard(w), clearWard(), refresh() }
 let geocoder = null;  // google.maps.Geocoder once Google Maps has loaded
+let places = null;    // Places library (address suggestions while typing), if the key allows Places API (New)
 
 function loadScript(src) {
   return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.append(s); });
@@ -291,6 +292,7 @@ async function initGoogle() {
     center: { lat: CONFIG.CENTER[0], lng: CONFIG.CENTER[1] }, zoom: CONFIG.ZOOM, mapId: CONFIG.GOOGLE_MAP_ID || 'DEMO_MAP_ID',
     gestureHandling: 'cooperative', streetViewControl: false, mapTypeControl: false, fullscreenControl: false, clickableIcons: false });
   geocoder = new Geocoder();
+  try { places = await google.maps.importLibrary('places'); } catch (e) { console.warn('Places library unavailable, suggestions off', e); }
   let marker = null, polys = [];
   gmap.addListener('click', e => setPoint(e.latLng.lat(), e.latLng.lng(), 'map tap'));
   return {
@@ -454,6 +456,29 @@ async function googleGeocode(q) {
   geoCache.set(key, list);
   return list;
 }
+/* Suggestions while typing: Google Places Autocomplete with a session token.
+   Google bills the typing as one session; only the final pick is charged (one Place Details call). */
+let sessionToken = null, suggSeq = 0;
+async function googleSuggest(q) {
+  const seq = ++suggSeq;
+  const [W,S,E,N] = CONFIG.BBOX;
+  if (!sessionToken) sessionToken = new places.AutocompleteSessionToken();
+  let list = [];
+  try {
+    const { suggestions } = await places.AutocompleteSuggestion.fetchAutocompleteSuggestions({
+      input: q, sessionToken, includedRegionCodes: ['in'], language: 'en', region: 'in',
+      locationRestriction: { south:S, west:W, north:N, east:E }, origin: { lat: CONFIG.CENTER[0], lng: CONFIG.CENTER[1] } });
+    list = (suggestions || []).filter(s => s.placePrediction).map(s => {
+      const p = s.placePrediction;
+      return { main: p.mainText ? p.mainText.text : p.text.text, rest: (p.secondaryText ? p.secondaryText.text : '').replace(/, India$/, ''), prediction: p };
+    });
+  } catch (e) {
+    console.warn('Address suggestions failed (is Places API (New) allowed on the key?). Falling back to Search button only.', e);
+    places = null; return;
+  }
+  if (seq !== suggSeq || addr.value.trim() !== q) return;   // a newer keystroke won
+  if (list.length) showSugg(list); else sugg.classList.add('hide');
+}
 function fmtPhoton(p) {
   const main = [p.housenumber, p.name || p.street].filter(Boolean).join(' ');
   const rest = [p.street && p.name ? p.street : '', p.locality, p.district, p.city, p.postcode].filter(Boolean);
@@ -496,16 +521,32 @@ async function search(q) {
   if (geocoder && list.length === 1) { results = list; return pick(0); }
   showSugg(list);
 }
-function pick(i) {
+async function pick(i) {
   const r = results[i]; if (!r) return;
+  if (r.prediction) {
+    sugg.classList.add('hide'); $('status1').textContent = 'Finding that place…';
+    try {
+      const place = r.prediction.toPlace();
+      await place.fetchFields({ fields: ['location', 'formattedAddress'] });
+      sessionToken = null;   // the pick ends the billing session
+      r.lat = place.location.lat(); r.lng = place.location.lng();
+    } catch (e) {
+      console.error('Place lookup failed', e); sessionToken = null;
+      return search([r.main, r.rest].filter(Boolean).join(', '));
+    }
+  }
   addr.value = [r.main, r.rest].filter(Boolean).join(', ');
   sugg.classList.add('hide');
-  setPoint(r.lat, r.lng, geocoder ? 'address search (Google)' : 'address search', addr.value);
+  setPoint(r.lat, r.lng, r.prediction ? 'address suggestion (Google)' : geocoder ? 'address search (Google)' : 'address search', addr.value);
   $('status1').textContent = 'Pin placed. Drag it to your exact building if it is not quite right.';
 }
 addr.addEventListener('input', () => {
   clearTimeout(timer);
-  if (geocoder) { sugg.classList.add('hide'); if (addr.value.trim().length >= 3) $('status1').textContent = 'Press Enter or tap "Search address" when done.'; return; }
+  if (geocoder) {
+    const q = addr.value.trim();
+    if (places && q.length >= 3) { timer = setTimeout(() => googleSuggest(q), 300); return; }
+    sugg.classList.add('hide'); if (q.length >= 3) $('status1').textContent = 'Press Enter or tap "Search address" when done.'; return;
+  }
   timer = setTimeout(() => search(addr.value), 450);
 });
 addr.addEventListener('keydown', e => {
