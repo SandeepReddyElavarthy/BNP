@@ -78,7 +78,7 @@ main{max-width:1100px;margin:-64px auto 0;padding:0 max(4vw,16px) 56px;position:
 h2{color:var(--red);font-size:24px;line-height:1.2;margin:0 0 6px}
 .sub{color:var(--muted);margin:0 0 18px}
 label.f{display:block;font-weight:600;font-size:14px;margin:0 0 6px}
-input[type=text],input[type=tel]{width:100%;font:16px Poppins,sans-serif;padding:12px 14px;border:1.5px solid #cfcfcf;border-radius:8px;min-height:48px;background:#fff;color:var(--ink)}
+input[type=text],input[type=tel],input[type=email]{width:100%;font:16px Poppins,sans-serif;padding:12px 14px;border:1.5px solid #cfcfcf;border-radius:8px;min-height:48px;background:#fff;color:var(--ink)}
 input.bad{border-color:var(--red);background:var(--blush)}
 .err{color:var(--red);font-size:13px;margin:4px 0 0;min-height:1em}
 .hide{display:none!important}
@@ -177,6 +177,9 @@ input.bad{border-color:var(--red);background:var(--blush)}
           <label class="f" for="mobile">Mobile number (WhatsApp)</label>
           <div class="tel"><span>+91</span><input id="mobile" type="tel" inputmode="numeric" autocomplete="tel-national" placeholder="10-digit number"></div>
           <p class="err" id="eMobile"></p>
+          <label class="f" for="email">Email</label>
+          <input id="email" type="email" inputmode="email" autocomplete="email" maxlength="120" placeholder="you@example.com">
+          <p class="err" id="eEmail"></p>
         </div>
         <fieldset>
           <legend>Do you have a voter ID card (EPIC) registered in Bengaluru?</legend>
@@ -188,7 +191,7 @@ input.bad{border-color:var(--red);background:var(--blush)}
           <p class="err" id="eVoter"></p>
         </fieldset>
         <label class="consent"><input type="checkbox" id="consent">
-          <span>I agree that BNP may store my name, mobile number, ward and address, and contact me on phone or WhatsApp about party and civic activities in my ward. I can ask for my details to be removed at any time.</span></label>
+          <span>I agree that BNP may store my name, mobile number, email (if given), ward and address, and contact me on phone or WhatsApp about party and civic activities in my ward. I can ask for my details to be removed at any time.</span></label>
         <p class="err" id="eConsent"></p>
         <div class="row">
           <button class="btn btn-red" id="submitBtn" type="submit">Get my ward's WhatsApp link</button>
@@ -597,13 +600,15 @@ $('detailsForm').addEventListener('submit', async e => {
   const setErr = (id, inp, msg) => { $(id).textContent = msg; if (inp) inp.classList.toggle('bad', !!msg); if (msg) ok = false; };
   setErr('eName', $('name'), name.length < 2 ? 'Please enter your name.' : '');
   setErr('eMobile', $('mobile'), /^[6-9]\d{9}$/.test(mobile) ? '' : 'Please enter a valid 10-digit Indian mobile number.');
+  const email = $('email').value.trim();
+  setErr('eEmail', $('email'), !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? '' : 'Please check your email address.');
   setErr('eVoter', null, voterEl ? '' : 'Please choose one option.');
   setErr('eConsent', null, $('consent').checked ? '' : 'Please tick the box so we can add you to your ward community.');
   if (!ok) return;
 
   if (!state.ward) { go(1); return; }
   const payload = {
-    name, mobile: '+91' + mobile, voterId: voterEl.value, ward: state.ward.name, corporation: state.ward.corp || '',
+    name, mobile: '+91' + mobile, email, voterId: voterEl.value, ward: state.ward.name, corporation: state.ward.corp || '',
     address: state.address || addr.value.trim(), lat: state.lat.toFixed(6), lng: state.lng.toFixed(6),
     locationSource: state.source, userAgent: navigator.userAgent.slice(0, 200)
   };
@@ -615,6 +620,7 @@ $('detailsForm').addEventListener('submit', async e => {
     const res = await fetch(CONFIG.SHEET_ENDPOINT, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body: JSON.stringify(payload) });
     const j = await res.json();
     if (!j.ok) throw new Error(j.error || 'save failed');
+    state.signupId = j.id || null; state.mobile = '+91' + mobile;
     link = /^https:\/\/\S+$/i.test(String(j.link || '').trim()) ? String(j.link).trim() : '';
   } catch (err) {
     console.error('Save failed', err);
@@ -637,6 +643,16 @@ $('detailsForm').addEventListener('submit', async e => {
   };
   $('voterNote').innerHTML = notes[voterEl.value];
   go(3);
+});
+
+/* ---------- Record that the visitor tapped "Join" (marks the sign-up row as Yes) ---------- */
+$('waBtn').addEventListener('click', () => {
+  if (!state.signupId || state.clickSent) return;
+  state.clickSent = true;
+  const body = JSON.stringify({ action:'click', id: state.signupId, mobile: state.mobile });
+  // sendBeacon still delivers while the browser is switching to WhatsApp
+  if (!(navigator.sendBeacon && navigator.sendBeacon(CONFIG.SHEET_ENDPOINT, new Blob([body], { type:'text/plain;charset=utf-8' }))))
+    fetch(CONFIG.SHEET_ENDPOINT, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body, keepalive:true }).catch(() => {});
 });
 }
 </script>
